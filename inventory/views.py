@@ -1,123 +1,150 @@
-import json
 import requests
-
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.views.decorators.http import require_GET, require_POST
 
-from market.models import MarketSettings
+from market.catalog import find_by_name, get_catalog
 from sources.models import SourceBalance
-from .models import Item
+from wfmarket.utils import InvalidInput, request_data, whole_number
+
+from .models import Item, make_slug
+
+CATEGORIES = ["mod", "arcane", "part", "misc"]
 
 
-def _request_data(request):
-    if request.content_type and "application/json" in request.content_type:
-        try:
-            return json.loads(request.body.decode("utf-8") or "{}")
-        except json.JSONDecodeError:
-            return {}
-    return request.POST
+def _item_dict(item):
+    return {
+        "id": item.id,
+        "name": item.name,
+        "slug": item.slug or "",
+        "category": item.category,
+        "quantity": item.quantity,
+        "price": item.price,
+        "sources": sorted(source.id for source in item.sources.all()),
+    }
 
 
-def _sync_sources(item, source_ids):
-    if source_ids is None:
-        return
-    if not isinstance(source_ids, list):
-        source_ids = [source_ids]
-    cleaned = [source_id for source_id in source_ids if source_id not in ("", None)]
-    item.sources.set(SourceBalance.objects.filter(id__in=cleaned))
+def _error(message, status=400):
+    return JsonResponse({"success": False, "error": message}, status=status)
 
 
 @require_GET
 def index(request):
     items = Item.objects.prefetch_related("sources").order_by("name")
     sources = SourceBalance.objects.order_by("source_name")
-    
-    # Fetch global rate limit from market settings
-    mk_settings = MarketSettings.objects.first() or MarketSettings()
-    
-    context = {
-        "items":      items, 
-        "sources":    sources,
-        "rate_limit": mk_settings.rate_limit or 1
-    }
-    return render(request, "inventory/index.html", context)
+    return render(request, "inventory/index.html", {
+        "categories": CATEGORIES,
+        "sources": sources,
+        "data": {
+            "items": [_item_dict(item) for item in items],
+            "sources": [{"id": s.id, "name": s.source_name, "balance": s.balance} for s in sources],
+        },
+    })
+
+
+def _save_item(item, data):
+    """Apply the submitted fields to a new or existing item and save it."""
+    name = " ".join(str(data.get("name") or "").split())
+    if not name:
+        raise InvalidInput("Enter the item's name.")
+    if len(name) > 100:
+        raise InvalidInput("The name can't be longer than 100 characters.")
+    if Item.objects.filter(name__iexact=name).exclude(pk=item.pk).exists():
+        raise InvalidInput(f"{name} is already in your inventory.")
+
+    category = str(data.get("category") or item.category or "").strip()
+    if not category or len(category) > 50:
+        raise InvalidInput("Choose a category.")
+    quantity = whole_number(data.get("quantity"), "Quantity")
+    source_ids = data.getlist("source_ids") if hasattr(data, "getlist") else data.get("source_ids")
+    if source_ids is not None:
+        if not isinstance(source_ids, list):
+            source_ids = [source_ids]
+        source_ids = [whole_number(source_id, "Source") for source_id in source_ids]
+
+    if name != item.name or not item.slug:
+        match = find_by_name(name)
+        item.slug = match["slug"] if match else make_slug(name)
+    item.name = name
+    item.category = category
+    item.quantity = quantity if quantity is not None else (item.quantity if item.pk else 1)
+    item.price = whole_number(data.get("price"), "Cost")
+    item.save()
+    if source_ids is not None:
+        item.sources.set(SourceBalance.objects.filter(id__in=source_ids))
 
 
 @require_POST
 def add_item(request):
-    data = _request_data(request)
+    item = Item()
     try:
-        item = Item.objects.create(
-            name=(data.get("name") or "").strip(),
-            category=(data.get("category") or "").strip(),
-            quantity=int(data.get("quantity") or 1),
-            price=int(data["price"]) if data.get("price") not in ("", None) else None,
-        )
-        _sync_sources(item, data.get("source_ids") or request.POST.getlist("source_ids"))
-        return JsonResponse({"success": True, "id": item.id})
-    except Exception as exc:
-        return JsonResponse({"success": False, "error": str(exc)}, status=400)
+        _save_item(item, request_data(request))
+    except InvalidInput as exc:
+        return _error(str(exc))
+    return JsonResponse({"success": True, "id": item.id, "item": _item_dict(item)})
 
 
 @require_POST
 def edit_item(request, item_id):
-    data = _request_data(request)
     item = get_object_or_404(Item, pk=item_id)
     try:
-        item.name = (data.get("name") or item.name).strip()
-        item.category = (data.get("category") or item.category).strip()
-        item.quantity = int(data.get("quantity") or item.quantity)
-        item.price = int(data["price"]) if data.get("price") not in ("", None) else None
-        item.save()
-        source_ids = data.get("source_ids")
-        if source_ids is None and hasattr(request.POST, "getlist"):
-            source_ids = request.POST.getlist("source_ids") or None
-        _sync_sources(item, source_ids)
-        return JsonResponse({"success": True})
-    except Exception as exc:
-        return JsonResponse({"success": False, "error": str(exc)}, status=400)
+        _save_item(item, request_data(request))
+    except InvalidInput as exc:
+        return _error(str(exc))
+    return JsonResponse({"success": True, "item": _item_dict(item)})
 
 
 @require_POST
-def sync_item_label(request, item_id):
+def set_quantity(request, item_id):
     item = get_object_or_404(Item, pk=item_id)
-    if not item.slug:
-        return JsonResponse({"success": False, "error": "Item has no slug."}, status=400)
-
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
-    }
     try:
-        # Use the slug and v2 API as requested
-        url = f"https://api.warframe.market/v2/item/{item.slug}"
-        resp = requests.get(url, headers=headers, timeout=10)
-        if resp.status_code == 200:
-            data = resp.json()
-            # Extract i18n name
-            new_name = data.get("data", {}).get("i18n", {}).get("en", {}).get("name")
-            if new_name:
-                old_name = item.name
-                if new_name != old_name:
-                    item.name = new_name
-                    item.save()
-                    return JsonResponse({
-                        "success": True, 
-                        "updated": True, 
-                        "old_name": old_name, 
-                        "new_name": new_name
-                    })
-                return JsonResponse({"success": True, "updated": False})
-        return JsonResponse({"success": False, "error": f"API returned {resp.status_code}"}, status=resp.status_code)
-    except Exception as e:
-        return JsonResponse({"success": False, "error": str(e)}, status=500)
+        quantity = whole_number(request_data(request).get("quantity"), "Quantity")
+        if quantity is None:
+            raise InvalidInput("Enter a quantity.")
+    except InvalidInput as exc:
+        return _error(str(exc))
+    item.quantity = quantity
+    item.save(update_fields=["quantity", "updated_at"])
+    return JsonResponse({"success": True, "item": _item_dict(item)})
 
 
 @require_POST
 def delete_item(request, item_id):
-    item = get_object_or_404(Item, pk=item_id)
+    get_object_or_404(Item, pk=item_id).delete()
+    return JsonResponse({"success": True})
+
+
+@require_POST
+def match_names(request):
+    """Bring every item's name and market id in line with warframe.market."""
     try:
-        item.delete()
-        return JsonResponse({"success": True})
-    except Exception as exc:
-        return JsonResponse({"success": False, "error": str(exc)}, status=400)
+        catalog = get_catalog(force=True)
+    except (requests.RequestException, ValueError, KeyError, OSError):
+        return _error("Couldn't download the item list from warframe.market. Try again in a minute.", 502)
+    by_slug = {entry["slug"]: entry for entry in catalog}
+    by_name = {entry["name"].lower(): entry for entry in catalog}
+
+    updated, unknown = [], []
+    items = list(Item.objects.prefetch_related("sources").order_by("name"))
+    taken = {item.name.lower(): item.id for item in items}
+    for item in items:
+        entry = by_name.get(item.name.lower()) or by_slug.get(item.slug)
+        if not entry:
+            unknown.append(item.name)
+            continue
+        if (item.name, item.slug) == (entry["name"], entry["slug"]):
+            continue
+        if taken.get(entry["name"].lower(), item.id) != item.id:
+            unknown.append(item.name)  # another item already has the right name
+            continue
+        taken.pop(item.name.lower(), None)
+        taken[entry["name"].lower()] = item.id
+        updated.append(item.name)
+        item.name, item.slug = entry["name"], entry["slug"]
+        item.save()
+    return JsonResponse({
+        "success": True,
+        "updated": updated,
+        "unknown": unknown,
+        "items": [_item_dict(item) for item in items],
+    })

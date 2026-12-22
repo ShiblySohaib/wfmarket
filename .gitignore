@@ -19,3 +19,4 @@ node_modules/
 guidelines/
 runtime_logs/
 brain/
+.cache/

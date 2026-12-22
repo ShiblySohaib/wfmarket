@@ -1,80 +1,103 @@
-import json
-
 from django.http import JsonResponse
 from django.shortcuts import render
 from django.views.decorators.http import require_GET, require_POST
 
 from inventory.models import Item
-from sources.models import SourceBalance
+from wfmarket.utils import InvalidInput, request_data, whole_number
 
-from .services import get_market_settings
-
-
-def _request_data(request):
-    if request.content_type and "application/json" in request.content_type:
-        try:
-            return json.loads(request.body.decode("utf-8") or "{}")
-        except json.JSONDecodeError:
-            return {}
-    return request.POST
+from .catalog import get_catalog
+from .fetcher import MIN_INTERVAL
+from .services import get_market_settings, manager, market_rows
 
 
 @require_GET
 def index(request):
-    items = Item.objects.prefetch_related("sources").order_by("name")
-    sources = SourceBalance.objects.order_by("source_name")
-    settings_obj = get_market_settings()
-    return render(request, "market/index.html", {"items": items, "sources": sources, "settings": settings_obj})
+    current = get_market_settings()
+    return render(request, "market/index.html", {
+        "config": {
+            "alert": current.alert_threshold,
+            "high": current.high_alert_threshold,
+            "itemCount": Item.objects.count(),
+        },
+    })
+
+
+# ── Fetching ─────────────────────────────────────────────────
+
+@require_POST
+def start_fetch(request):
+    """Manual fetch: cancels the running one and starts over."""
+    try:
+        data = request_data(request)
+        item_ids = data.get("item_ids")
+        if item_ids is not None:
+            if not isinstance(item_ids, list) or not item_ids:
+                raise InvalidInput("item_ids must be a list of item ids.")
+            item_ids = [whole_number(item_id, "Item id", 1) for item_id in item_ids]
+    except InvalidInput as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    return JsonResponse(manager.request_manual(item_ids, clear=data.get("clear") is True), status=202)
+
+
+@require_GET
+def fetch_status(request):
+    return JsonResponse(manager.status())
+
+
+@require_GET
+def orders(request):
+    return JsonResponse(market_rows())
+
+
+@require_GET
+def catalog(request):
+    return JsonResponse({"items": get_catalog()})
+
+
+# ── Settings ─────────────────────────────────────────────────
+
+FIELDS = ("auto_refresh_interval", "rate_limit", "max_orders", "alert_threshold", "high_alert_threshold")
+
+
+def _settings_dict(current):
+    return {field: getattr(current, field) for field in FIELDS}
 
 
 @require_GET
 def settings_json(request):
-    settings_obj = get_market_settings()
-    return JsonResponse(
-        {
-            "auto_refresh_interval": settings_obj.auto_refresh_interval,
-            "high_alert_threshold": settings_obj.high_alert_threshold,
-            "alert_threshold": settings_obj.alert_threshold,
-            "rate_limit": settings_obj.rate_limit,
-            "max_orders": settings_obj.max_orders,
-        }
-    )
+    return JsonResponse(_settings_dict(get_market_settings()))
 
 
 @require_POST
 def update_settings(request):
-    data = _request_data(request)
-    settings_obj = get_market_settings()
+    current = get_market_settings()
     try:
-        for field in ["auto_refresh_interval", "high_alert_threshold", "alert_threshold", "rate_limit", "max_orders"]:
-            value = data.get(field)
-            if value == "":
-                value = None
-            if value is not None:
-                setattr(settings_obj, field, int(value))
-        settings_obj.save()
-        return JsonResponse(
-            {
-                "auto_refresh_interval": settings_obj.auto_refresh_interval,
-                "high_alert_threshold": settings_obj.high_alert_threshold,
-                "alert_threshold": settings_obj.alert_threshold,
-                "rate_limit": settings_obj.rate_limit,
-                "max_orders": settings_obj.max_orders,
-            }
-        )
-    except Exception as exc:
+        data = request_data(request)
+        values = {
+            "auto_refresh_interval": whole_number(data.get("auto_refresh_interval"), "Refresh interval", 0, 86400),
+            "rate_limit": whole_number(data.get("rate_limit"), "Requests per second", 1, 10),
+            "max_orders": whole_number(data.get("max_orders"), "Orders per item", 1, 500),
+            "alert_threshold": whole_number(data.get("alert_threshold"), "Good price", 0),
+            "high_alert_threshold": whole_number(data.get("high_alert_threshold"), "Great price", 0),
+        }
+        for field, value in values.items():
+            # Blank clears max_orders (no limit); any other field keeps its value.
+            if field in data and (value is not None or field == "max_orders"):
+                setattr(current, field, value)
+        if 0 < current.auto_refresh_interval < MIN_INTERVAL:
+            raise InvalidInput(f"Refresh interval must be at least {MIN_INTERVAL} seconds, or 0 to turn it off.")
+        if current.high_alert_threshold < current.alert_threshold:
+            raise InvalidInput("Great price can't be lower than good price.")
+    except InvalidInput as exc:
         return JsonResponse({"error": str(exc)}, status=400)
+    current.save()
+    manager.settings_changed()
+    return JsonResponse(_settings_dict(current))
 
 
 @require_GET
 def settings_page(request):
-    return render(request, "market/settings.html", {"settings": get_market_settings()})
-
-
-@require_POST
-def toggle_pause_for_labels(request):
-    data = _request_data(request)
-    pause = data.get("pause", False)
-    from .services import set_labels_sync_active
-    set_labels_sync_active(pause)
-    return JsonResponse({"success": True, "paused": pause})
+    return render(request, "market/settings.html", {
+        "settings": get_market_settings(),
+        "item_count": Item.objects.count(),
+    })

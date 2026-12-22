@@ -1,58 +1,65 @@
-import json
-
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
+from wfmarket.utils import InvalidInput, request_data, whole_number
+
 from .models import SourceBalance
 
 
-def _request_data(request):
-    if request.content_type and "application/json" in request.content_type:
-        try:
-            return json.loads(request.body.decode("utf-8") or "{}")
-        except json.JSONDecodeError:
-            return {}
-    return request.POST
+def _source_dict(source):
+    prices = [item.price or 0 for item in source.items.all()]
+    return {
+        "id": source.id,
+        "source_name": source.source_name,
+        "balance": source.balance,
+        "items": len(prices),
+        "affordable": sum(price <= source.balance for price in prices),
+    }
 
 
 @require_GET
 def index(request):
-    sources = SourceBalance.objects.order_by("source_name")
-    return render(request, "sources/index.html", {"sources": sources})
+    sources = SourceBalance.objects.prefetch_related("items").order_by("source_name")
+    return render(request, "sources/index.html", {"data": [_source_dict(source) for source in sources]})
+
+
+def _save_source(source, data):
+    name = " ".join(str(data.get("source_name", data.get("source", source.source_name)) or "").split())
+    if not name:
+        raise InvalidInput("Enter the source's name.")
+    if len(name) > 100:
+        raise InvalidInput("The name can't be longer than 100 characters.")
+    if SourceBalance.objects.filter(source_name__iexact=name).exclude(pk=source.pk).exists():
+        raise InvalidInput(f"You already have a source called {name}.")
+    balance = whole_number(data.get("balance"), "Balance")
+    source.source_name = name
+    if balance is not None:
+        source.balance = balance
+    source.save()
 
 
 @require_POST
 def add_source(request):
-    data = _request_data(request)
+    source = SourceBalance()
     try:
-        source = SourceBalance.objects.create(
-            source_name=(data.get("source_name") or data.get("source") or "").strip(),
-            balance=int(data.get("balance") or 0),
-        )
-        return JsonResponse(
-            {"id": source.id, "source_name": source.source_name, "balance": source.balance},
-            status=200,
-        )
-    except Exception as exc:
+        _save_source(source, request_data(request))
+    except InvalidInput as exc:
         return JsonResponse({"error": str(exc)}, status=400)
+    return JsonResponse(_source_dict(source))
 
 
 @require_POST
 def edit_source(request, source_id):
-    data = _request_data(request)
     source = get_object_or_404(SourceBalance, pk=source_id)
     try:
-        source.source_name = (data.get("source_name") or data.get("source") or source.source_name).strip()
-        source.balance = int(data.get("balance") or source.balance)
-        source.save()
-        return JsonResponse({"id": source.id, "source_name": source.source_name, "balance": source.balance})
-    except Exception as exc:
+        _save_source(source, request_data(request))
+    except InvalidInput as exc:
         return JsonResponse({"error": str(exc)}, status=400)
+    return JsonResponse(_source_dict(source))
 
 
 @require_http_methods(["DELETE"])
 def delete_source(request, source_id):
-    source = get_object_or_404(SourceBalance, pk=source_id)
-    source.delete()
+    get_object_or_404(SourceBalance, pk=source_id).delete()
     return JsonResponse({"success": True})

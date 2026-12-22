@@ -63,6 +63,9 @@ TIME_ZONE = "Asia/Dhaka"
 USE_I18N = True
 USE_TZ = True
 
+# Downloaded market data. Safe to delete at any time.
+CACHE_DIR = Path(os.environ.get("WFMARKET_CACHE_DIR", BASE_DIR / ".cache"))
+
 STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
 STATIC_ROOT = BASE_DIR / "staticfiles"

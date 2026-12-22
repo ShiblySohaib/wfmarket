@@ -1,4 +1,12 @@
+import re
+
 from django.db import models
+
+
+def make_slug(name):
+    """Guess warframe.market's id for a name, e.g. "Calm & Frenzy" -> "calm_and_frenzy"."""
+    name = name.lower().replace("&", " and ").replace("-", " ")
+    return "_".join(re.sub(r"[^a-z0-9 _]", "", name).replace("_", " ").split())
 
 
 class TimestampedModel(models.Model):
@@ -19,10 +27,7 @@ class Item(TimestampedModel):
 
     def save(self, *args, **kwargs):
         if not self.slug and self.name:
-            import re
-            name = self.name.lower().replace(" ", "_")
-            cleaned = re.sub(r"[^a-z0-9_()]", "", name)
-            self.slug = re.sub(r"_+", "_", cleaned).strip("_")
+            self.slug = make_slug(self.name)
         super().save(*args, **kwargs)
 
     def __str__(self):

@@ -1,135 +1,72 @@
 {% extends "base.html" %}
-
-{% block title %}Market Settings{% endblock %}
-{% block page_title %}Settings{% endblock %}
+{% load static %}
+{% block title %}Settings · WF Market{% endblock %}
+{% block width %}narrow{% endblock %}
 
 {% block content %}
-<div class="row g-4">
-    <div class="col-lg-6">
-        <div class="card-panel">
-            <h3 class="section-title">Fetch Settings</h3>
-            <form id="settings-form" class="row g-3 mt-2">
-                {% csrf_token %}
-                <div class="col-md-6">
-                    <label class="form-label">Auto Refresh Interval</label>
-                    <input class="form-control" name="auto_refresh_interval" type="number" min="1" value="{{ settings.auto_refresh_interval }}">
-                </div>
-                <div class="col-md-6">
-                    <label class="form-label">Rate Limit</label>
-                    <input class="form-control" name="rate_limit" type="number" min="1" value="{{ settings.rate_limit }}">
-                </div>
-                <div class="col-md-6">
-                    <label class="form-label">High Alert Threshold</label>
-                    <input class="form-control" name="high_alert_threshold" type="number" min="0" value="{{ settings.high_alert_threshold }}">
-                </div>
-                <div class="col-md-6">
-                    <label class="form-label">Alert Threshold</label>
-                    <input class="form-control" name="alert_threshold" type="number" min="0" value="{{ settings.alert_threshold }}">
-                </div>
-                <div class="col-md-6">
-                    <label class="form-label">Max Orders</label>
-                    <input class="form-control" name="max_orders" type="number" min="1" value="{{ settings.max_orders }}">
-                </div>
-                <div class="col-12 d-flex gap-2">
-                    <button class="btn btn-primary" type="submit">Save Settings</button>
-                    <span class="text-secondary align-self-center" id="settings-status"></span>
-                </div>
-            </form>
-        </div>
-    </div>
+<div class="page-head"><h1>Settings</h1></div>
 
-    <div class="col-lg-6">
-        <div class="card-panel">
-            <h3 class="section-title">Theme Colors</h3>
-            <p class="text-secondary">These overrides stay in the browser and apply across the whole project until reset.</p>
-            <form id="theme-form" class="row g-3 mt-2">
-                <div class="col-md-6">
-                    <label class="form-label">Background Primary</label>
-                    <input class="form-control form-control-color" data-theme-var="--bg-primary" type="color" value="#0a0e13">
-                </div>
-                <div class="col-md-6">
-                    <label class="form-label">Background Secondary</label>
-                    <input class="form-control form-control-color" data-theme-var="--bg-secondary" type="color" value="#1a1f26">
-                </div>
-                <div class="col-md-6">
-                    <label class="form-label">Accent Blue</label>
-                    <input class="form-control form-control-color" data-theme-var="--accent-blue" type="color" value="#0d839b">
-                </div>
-                <div class="col-md-6">
-                    <label class="form-label">Accent Gold</label>
-                    <input class="form-control form-control-color" data-theme-var="--accent-gold" type="color" value="#ffd700">
-                </div>
-                <div class="col-md-6">
-                    <label class="form-label">Text Primary</label>
-                    <input class="form-control form-control-color" data-theme-var="--text-primary" type="color" value="#ffffff">
-                </div>
-                <div class="col-md-6">
-                    <label class="form-label">Text Secondary</label>
-                    <input class="form-control form-control-color" data-theme-var="--text-secondary" type="color" value="#b0bec5">
-                </div>
-                <div class="col-md-6">
-                    <label class="form-label">Success</label>
-                    <input class="form-control form-control-color" data-theme-var="--success" type="color" value="#4caf50">
-                </div>
-                <div class="col-md-6">
-                    <label class="form-label">Error</label>
-                    <input class="form-control form-control-color" data-theme-var="--error" type="color" value="#f44336">
-                </div>
-                <div class="col-12 d-flex gap-2">
-                    <button class="btn btn-primary" type="button" id="save-theme">Apply Colors</button>
-                    <button class="btn btn-secondary" type="button" id="reset-theme">Reset</button>
-                </div>
-            </form>
-        </div>
+<form id="settings-form" class="section" data-items="{{ item_count }}">
+    <h2>Fetching and prices</h2>
+    <div class="setting">
+        <label for="interval">Refresh every<small>Seconds between automatic fetches, at least 30. Use 0 to turn them off.</small></label>
+        <input id="interval" name="auto_refresh_interval" type="number" min="0" required value="{{ settings.auto_refresh_interval }}">
     </div>
-</div>
+    <div class="setting">
+        <label for="rate">Requests per second<small>warframe.market allows 3. <span id="estimate"></span></small></label>
+        <input id="rate" name="rate_limit" type="number" min="1" max="10" required value="{{ settings.rate_limit }}">
+    </div>
+    <div class="setting">
+        <label for="max">Orders per item<small>Keeps only the highest offers. Leave blank to keep all.</small></label>
+        <input id="max" name="max_orders" type="number" min="1" placeholder="All" value="{{ settings.max_orders|default_if_none:'' }}">
+    </div>
+    <div class="setting">
+        <label for="good">Good price<small>Offers from this much platinum stand out in the table.</small></label>
+        <input id="good" name="alert_threshold" type="number" min="0" required value="{{ settings.alert_threshold }}">
+    </div>
+    <div class="setting">
+        <label for="great">Great price<small>Offers from this much platinum turn gold and trigger alerts.</small></label>
+        <input id="great" name="high_alert_threshold" type="number" min="0" required value="{{ settings.high_alert_threshold }}">
+    </div>
+    <div class="actions start">
+        <button class="button primary" type="submit">Save</button>
+        <span id="settings-status" role="status"></span>
+    </div>
+</form>
+
+<section class="section">
+    <h2>Manual refresh</h2>
+    <label class="switch"><input id="clear-on-refresh" type="checkbox"> Clear the table and start from scratch</label>
+    <p class="hint">When off, current orders stay visible and are replaced as new ones arrive. Automatic fetches never clear the table. Saved in this browser.</p>
+</section>
+
+<section class="section">
+    <h2>Alerts</h2>
+    <p class="lead">For new affordable offers at your great price, while the Market page is open. Saved in this browser.</p>
+    <label class="switch"><input id="alert-sound" type="checkbox"> Play a sound</label>
+    <label class="switch"><input id="alert-desktop" type="checkbox"> Show a desktop notification</label>
+</section>
+
+<section class="section">
+    <h2><label for="whisper">Whisper message</label></h2>
+    <p class="lead">Starts out the same as warframe.market's. Clear it to go back to that. You can use {buyer}, {item}, {rank}, {platinum} and {quantity}.</p>
+    <textarea id="whisper" rows="2"></textarea>
+</section>
+
+<section class="section">
+    <h2>Colors</h2>
+    <div id="presets" role="radiogroup" aria-label="Theme"></div>
+    <div class="pickers">
+        <label><input type="color" data-color="bg">Background</label>
+        <label><input type="color" data-color="surface">Panels</label>
+        <label><input type="color" data-color="text">Text</label>
+        <label><input type="color" data-color="accent">Accent</label>
+        <label><input type="color" data-color="gold">Great price</label>
+        <label><input type="color" data-color="good">Affordable</label>
+        <label><input type="color" data-color="bad">Too expensive</label>
+    </div>
+    <button id="reset-colors" class="button" type="button">Reset to theme</button>
+</section>
 {% endblock %}
 
-{% block extra_js %}
-<script>
-const settingsForm = document.getElementById('settings-form');
-const settingsStatus = document.getElementById('settings-status');
-const themeInputs = Array.from(document.querySelectorAll('[data-theme-var]'));
-
-function loadThemeInputs() {
-    const savedTheme = JSON.parse(localStorage.getItem('wfmarket-theme') || '{}');
-    themeInputs.forEach((input) => {
-        const value = savedTheme[input.dataset.themeVar] || input.defaultValue;
-        input.value = value;
-    });
-}
-
-settingsForm.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const formData = Object.fromEntries(new FormData(settingsForm).entries());
-    const response = await fetch('/market/settings/update/', {
-        method: 'POST',
-        headers: window.jsonHeaders(),
-        body: JSON.stringify(formData),
-    });
-    const data = await response.json();
-    if (!response.ok || data.error) {
-        settingsStatus.textContent = data.error || 'Unable to save settings.';
-        return;
-    }
-    settingsStatus.textContent = 'Settings saved.';
-});
-
-document.getElementById('save-theme').addEventListener('click', () => {
-    const savedTheme = {};
-    themeInputs.forEach((input) => {
-        savedTheme[input.dataset.themeVar] = input.value;
-    });
-    localStorage.setItem('wfmarket-theme', JSON.stringify(savedTheme));
-    window.applyStoredTheme();
-});
-
-document.getElementById('reset-theme').addEventListener('click', () => {
-    localStorage.removeItem('wfmarket-theme');
-    window.applyStoredTheme();
-    loadThemeInputs();
-});
-
-loadThemeInputs();
-</script>
-{% endblock %}
+{% block scripts %}<script src="{% static 'js/settings.js' %}"></script>{% endblock %}

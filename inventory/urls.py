@@ -9,6 +9,7 @@ urlpatterns = [
     path("", views.index, name="index"),
     path("add/", views.add_item, name="add"),
     path("edit/<int:item_id>/", views.edit_item, name="edit"),
+    path("quantity/<int:item_id>/", views.set_quantity, name="quantity"),
     path("delete/<int:item_id>/", views.delete_item, name="delete"),
-    path("sync-label/<int:item_id>/", views.sync_item_label, name="sync_label"),
+    path("match-names/", views.match_names, name="match_names"),
 ]
